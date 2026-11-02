@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+from ..face_recognition.cross_record import CrossRecordPolicy, compare_pair_cross_record
 from ..face_recognition.errors import FrPairRejected, SideRejection
 from ..face_recognition.image_source import ImageIndex, ManifestImageLoader, PersonImage
 from ..face_recognition.pair_evidence import (
@@ -244,6 +245,20 @@ def evaluate_pair(
     known_rejections: Optional[KnownRejections] = None,
 ) -> tuple[PairFaceEvidence, dict[str, Any]]:
     """Evidence plus the image-selection record (policy and the ranked images considered for each person)."""
+    if config.face_cross_record_matching:
+        # Opt-in: every eligible cross-record image combination, gated on the raw cosine (see cross_record.py).
+        # outcome_memory/known-rejection reuse are single-path optimisations that do not apply to an exhaustive search.
+        cross_evidence = compare_pair_cross_record(
+            person_a, person_b, index, loader, comparer,
+            CrossRecordPolicy(max_images_per_person=config.face_max_images_per_person, raw_cosine_pass_threshold=config.face_raw_cosine_pass_threshold),
+        )
+        selection = {
+            "policy": "cross_record_exhaustive", "attempt_limit": config.face_max_images_per_person,
+            "eligible_media_a": list(cross_evidence.eligible_media_a), "eligible_media_b": list(cross_evidence.eligible_media_b),
+            "comparisons_attempted": cross_evidence.comparisons_attempted, "comparisons_completed": cross_evidence.comparisons_completed,
+            "best_media_id_a": cross_evidence.best_media_id_a, "best_media_id_b": cross_evidence.best_media_id_b,
+        }
+        return cross_evidence.as_pair_face_evidence(), selection
     view = PairIndexView(index, person_a, person_b, memory, config.image_ranking, config.face_max_images_per_person)
     selection = {"policy": config.image_ranking, "attempt_limit": config.face_max_images_per_person,
                  "a": view.selection[person_a], "b": view.selection[person_b]}

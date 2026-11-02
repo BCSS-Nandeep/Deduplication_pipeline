@@ -140,7 +140,7 @@ def face_block(evidence: Optional[PairFaceEvidence], outcome: ScoreOutcome, conf
         block["threshold_outcome"] = face.detail["threshold_outcome"]
         block["mapped_score"] = face.detail.get("mapped_score")
         block["pass_threshold"] = face.detail.get("pass_threshold")
-        block["threshold_note"] = "Face criterion passes only when the mapped 0-1 score is strictly greater than 0.85. Not an identity decision."
+        block["threshold_note"] = "Face criterion passes only when the mapped 0-1 score is strictly greater than 0.90. Not an identity decision."
     return block
 
 
@@ -317,7 +317,7 @@ def build_record(
             "normalized_match_score": pct(outcome.match_score),
             "evidence_coverage_percent": pct(outcome.coverage),
             "weights_percent": {name: round(value * 100, 1) for name, value in config.weights.items() if value},
-            "face_pass_rule": "mapped score strictly greater than 0.85",
+            "face_pass_rule": "mapped score strictly greater than 0.90",
             "name_normalization_a": None if a.name_normalization is None else a.name_normalization.to_dict(),
             "name_normalization_b": None if b.name_normalization is None else b.name_normalization.to_dict(),
             "relative_normalization_a": None if a.relative_normalization is None else a.relative_normalization.to_dict(),

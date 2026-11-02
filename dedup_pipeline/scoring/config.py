@@ -24,7 +24,7 @@ OBSERVATION_CONFLICT_POLICIES = ("unavailable", "hull")
 V3_ONLY_FIELDS = ("fir_timezone", "fir_date_min_year", "fir_date_placeholder_dates", "birth_year_tolerance_years",
                   "birth_year_conflict_gap_years", "observation_conflict_policy")
 # Present on the object for every version, but omitted from v1/v2/v3 serialisation so those signatures stay unchanged.
-FINAL_ONLY_FIELDS = ("face_pass_threshold", "address_component_weights")
+FINAL_ONLY_FIELDS = ("face_pass_threshold", "address_component_weights", "face_cross_record_matching", "face_raw_cosine_pass_threshold")
 SCHEMA_VERSION = "review-v2"
 SCHEMA_VERSION_V1 = "review-v1"
 IMAGE_RANKINGS = ("phase2_rank", "outcome_memory")
@@ -127,8 +127,18 @@ class ScoringConfig:
     allow_stale_candidates: bool = False
 
     # score-final only (stripped from v1/v2/v3 serialisation). Forced to these values for score-final.
-    face_pass_threshold: float = 0.85
+    # Face criterion: mapped 0-1 score must be strictly greater than this (90%).
+    face_pass_threshold: float = 0.90
     address_component_weights: Mapping[str, float] = field(default_factory=lambda: dict(ADDRESS_COMPONENT_WEIGHTS))
+
+    # Opt-in cross-record accused-deduplication face matching (score-final only; off by default so every
+    # existing score-final run keeps its exact documented mapped-score threshold behaviour). When enabled,
+    # every eligible portrait of record A is compared against every eligible portrait of record B (never a
+    # record's own images against each other) and the face criterion is gated on the RAW cosine of the best
+    # cross-record combination found, strictly greater than face_raw_cosine_pass_threshold -- never on the
+    # mapped 0-1 score, which is kept only for reference when this is on. See face_recognition/cross_record.py.
+    face_cross_record_matching: bool = False
+    face_raw_cosine_pass_threshold: float = 0.90
 
     def __post_init__(self) -> None:
         if self.rule_version not in RULE_VERSIONS:
@@ -143,7 +153,7 @@ class ScoringConfig:
         if final:
             object.__setattr__(self, "weights", dict(FINAL_WEIGHTS))
             object.__setattr__(self, "address_component_weights", dict(ADDRESS_COMPONENT_WEIGHTS))
-            object.__setattr__(self, "face_pass_threshold", 0.85)
+            object.__setattr__(self, "face_pass_threshold", 0.90)
         if dated:
             try:
                 date.fromisoformat(self.reference_date or "")
@@ -169,6 +179,10 @@ class ScoringConfig:
             raise ValueError("weights must be non-negative with a positive total")
         if not (0.0 <= self.face_different_anchor < self.face_same_anchor <= 1.0):
             raise ValueError("face anchors must satisfy 0 <= different < same <= 1")
+        if self.face_cross_record_matching and not final:
+            raise ValueError("face_cross_record_matching is an opt-in score-final extension; set rule_version='score-final' to use it")
+        if not -1.0 <= self.face_raw_cosine_pass_threshold <= 1.0:
+            raise ValueError("face_raw_cosine_pass_threshold must be a cosine value in [-1, 1]")
         if self.face_max_images_per_person < 1 or self.face_concurrency < 1 or self.face_batch_size < 1 or self.batch_size < 1:
             raise ValueError("concurrency, batch sizes and image limits must be positive")
         if not (0.0 <= self.min_coverage <= 1.0) or self.min_applicable_fields < 1:
@@ -227,5 +241,9 @@ class ScoringConfig:
     def face_signature(self) -> dict[str, Any]:
         """What makes a stored face comparison reusable: model and the fallback limit. Weights and the image-ranking
         policy do not matter: a comparison of two given images is valid evidence whichever order they were tried in,
-        so stored results are reused and a new ranking only affects comparisons that are computed afresh."""
-        return {"model": self.face_model, "max_images_per_person": self.face_max_images_per_person}
+        so stored results are reused and a new ranking only affects comparisons that are computed afresh.
+        ``face_cross_record_matching`` changes which images were even attempted (every eligible cross-record
+        combination vs. one deterministic fallback path), so a result found under one mode is never reused
+        under the other."""
+        return {"model": self.face_model, "max_images_per_person": self.face_max_images_per_person,
+                "cross_record_matching": self.face_cross_record_matching}

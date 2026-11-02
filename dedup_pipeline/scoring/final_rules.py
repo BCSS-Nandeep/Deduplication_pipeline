@@ -1,8 +1,8 @@
 """score-final criterion rules. Historical score-v1/v2/v3 scorers do not call this module.
 
-Face similarity from the validated engine is cosine in [-1, 1]. The 85% threshold is applied to the existing
-piecewise map (0.20 -> 0, 0.58 -> 1), not to the raw cosine. A mapped score must be strictly greater than 0.85
-to keep that score. A comparison that was actually run and falls at or below 0.85 scores 0 and keeps its weight.
+Face similarity from the validated engine is cosine in [-1, 1]. The 90% threshold is applied to the existing
+piecewise map (0.20 -> 0, 0.58 -> 1), not to the raw cosine. A mapped score must be strictly greater than 0.90
+to keep that score. A comparison that was actually run and falls at or below 0.90 scores 0 and keeps its weight.
 A comparison that was not run is unavailable and drops out of the denominator.
 """
 
@@ -179,7 +179,14 @@ def score_address_final(a: PersonAttributes, b: PersonAttributes, config: Scorin
 
 
 def face_field_final(evidence: Optional[PairFaceEvidence], config: ScoringConfig) -> FieldResult:
-    """85% applies to the mapped 0-1 score. Unavailable comparisons contribute no score and no weight."""
+    """90% applies to the mapped 0-1 score. Unavailable comparisons contribute no score and no weight.
+
+    Opt-in exception: when ``config.face_cross_record_matching`` is set, ``evidence.face_similarity`` is
+    already the best RAW cosine found across every eligible cross-record image combination (see
+    ``face_recognition/cross_record.py``), and the criterion gates on that raw cosine directly against
+    ``config.face_raw_cosine_pass_threshold`` -- never through the mapped-score transform below, so the two
+    thresholds (mapped-0.90 for legacy score-final, raw-cosine-0.90 for cross-record matching) are never
+    confused with one another."""
     weight = config.effective_weight("face")
     if evidence is None or evidence.status in (PairStatus.SKIPPED_NO_IMAGE, PairStatus.SKIPPED_SHARED_IMAGE, PairStatus.NOT_CHECKED):
         reason = "no_face_evidence" if evidence is None else evidence.status.value
@@ -205,6 +212,31 @@ def face_field_final(evidence: Optional[PairFaceEvidence], config: ScoringConfig
             "invalid_face_score", None, {}, {"status": "technical_error", "raw_cosine": cosine},
         )
     mapped = round(face_field_score(float(cosine), config), 4)
+    if config.face_cross_record_matching:
+        passed = float(cosine) > config.face_raw_cosine_pass_threshold
+        score = mapped if passed else 0.0
+        outcome = "passed" if passed else "failed"
+        text = (
+            f"Cross-record raw cosine {float(cosine):.3f} (best of every eligible A-record x B-record image "
+            f"combination) is compared directly against {config.face_raw_cosine_pass_threshold:.2f} (strict >). "
+            f"The mapped 0-1 score ({mapped:.4f}) is recorded for reference only and plays no part in this "
+            f"decision. Threshold {outcome}; criterion score {score:.4f}."
+        )
+        conflict = None if passed else "soft"
+        return FieldResult(
+            "face", weight, True, score, text, None, conflict,
+            {},
+            {
+                "status": "matching" if passed else "conflicting",
+                "raw_cosine": round(float(cosine), 4),
+                "mapped_score_reference_only": mapped,
+                "pass_threshold": config.face_raw_cosine_pass_threshold,
+                "threshold_outcome": outcome,
+                "scale": "raw_cosine_cross_record",
+                "metric": evidence.similarity_metric,
+                "model": evidence.model,
+            },
+        )
     passed = mapped > config.face_pass_threshold
     score = mapped if passed else 0.0
     outcome = "passed" if passed else "failed"

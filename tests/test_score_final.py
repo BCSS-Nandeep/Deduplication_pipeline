@@ -57,7 +57,7 @@ def test_authoritative_weights_sum_to_100_and_historical_default_is_unchanged():
     assert ADDRESS_COMPONENT_WEIGHTS["village"] == 0.35
     assert sum(DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)
     assert "face_pass_threshold" not in ScoringConfig(rule_version="score-v1").to_dict()
-    assert ScoringConfig(rule_version="score-final").face_pass_threshold == 0.85
+    assert ScoringConfig(rule_version="score-final").face_pass_threshold == 0.90
 
 
 def test_formula_with_face_available_and_with_face_unavailable():
@@ -147,17 +147,46 @@ def test_initials_are_compatible_but_never_a_full_score():
 
 # ------------------------------------------------------------------- face, phone, gender, address
 
-def test_face_threshold_is_strictly_above_85_percent_of_the_mapped_score():
-    passed = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, cosine_for(0.92)), FINAL)
-    exact = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, cosine_for(0.85)), FINAL)
+def test_face_threshold_is_strictly_above_90_percent_of_the_mapped_score():
+    passed = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, cosine_for(0.95)), FINAL)
+    exact = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, cosine_for(0.90)), FINAL)
     below = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, 0.30), FINAL)
-    assert passed.fields["face"].applicable and passed.fields["face"].score == pytest.approx(0.92)
+    assert passed.fields["face"].applicable and passed.fields["face"].score == pytest.approx(0.95)
     assert passed.fields["face"].detail["threshold_outcome"] == "passed"
     assert exact.fields["face"].applicable and exact.fields["face"].score == 0.0
     assert exact.fields["face"].detail["threshold_outcome"] == "failed"
     assert below.fields["face"].score == 0.0 and below.fields["face"].applicable
     assert below.coverage == pytest.approx(0.25)  # the failed comparison keeps its weight
-    assert round(face_field_score(cosine_for(0.85), FINAL), 4) == pytest.approx(0.85)
+    assert round(face_field_score(cosine_for(0.90), FINAL), 4) == pytest.approx(0.90)
+
+
+CROSS_RECORD = ScoringConfig(rule_version="score-final", face_cross_record_matching=True)
+
+
+def test_cross_record_matching_is_opt_in_and_off_by_default():
+    assert FINAL.face_cross_record_matching is False
+    with pytest.raises(ValueError):
+        ScoringConfig(rule_version="score-v2", reference_date="2024-01-01", face_cross_record_matching=True)
+    assert CROSS_RECORD.face_cross_record_matching is True
+
+
+def test_cross_record_mode_gates_on_raw_cosine_never_the_mapped_score():
+    # Raw cosine 0.70 maps to 1.0 on the legacy 0.20->0/0.58->1 scale (well past the mapped threshold), so legacy
+    # score-final passes it; the cross-record criterion must still fail it because 0.70 is not > 0.90 raw.
+    legacy = score_pair(attrs("a"), attrs("b"), face(PairStatus.COMPARED, 0.70), FINAL)
+    cross = score_pair(attrs("a"), attrs("b"), face(PairStatus.MATCHED, 0.70), CROSS_RECORD)
+    assert legacy.fields["face"].detail["threshold_outcome"] == "passed"
+    assert cross.fields["face"].detail["threshold_outcome"] == "failed" and cross.fields["face"].score == 0.0
+    assert cross.fields["face"].detail["scale"] == "raw_cosine_cross_record"
+
+    exact = score_pair(attrs("a"), attrs("b"), face(PairStatus.NOT_MATCHED, 0.90), CROSS_RECORD)
+    assert exact.fields["face"].detail["threshold_outcome"] == "failed" and exact.fields["face"].score == 0.0
+
+    passed = score_pair(attrs("a"), attrs("b"), face(PairStatus.MATCHED, 0.95), CROSS_RECORD)
+    assert passed.fields["face"].detail["threshold_outcome"] == "passed"
+    assert passed.fields["face"].score == pytest.approx(round(face_field_score(0.95, CROSS_RECORD), 4))
+    assert passed.fields["face"].detail["mapped_score_reference_only"] == pytest.approx(1.0)
+    assert passed.fields["face"].detail["pass_threshold"] == 0.90
 
 
 @pytest.mark.parametrize("status", [
