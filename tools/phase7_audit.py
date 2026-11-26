@@ -761,7 +761,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     rng = random.Random(20261012)
     with connect_read_only(load_connection_settings(), "dedup_phase7_audit") as conn:
-        info, _ = preflight(conn)  # fails closed unless the session is provably read-only on the approved database
+        info, _, _ = preflight(conn)  # fails closed unless the session is provably read-only on the approved database
         print("database:", info)
         ctx = audit_integrity(args.v2.resolve(), args.v1.resolve(), args.candidates.resolve(), conn)
         ctx["summary_p5"] = json.loads((args.candidates / "run_summary.json").read_text())

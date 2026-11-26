@@ -16,8 +16,13 @@ from .config import (
     ALIAS_NAME, NAME_EXACT, NAME_INITIAL, PHONE_EXACT, RELATIVE_EXACT, RELATIVE_SORTED, TOKEN_SORTED, CandidateConfig,
 )
 
+# Pair endpoints must stay lower-case alphanumeric so Python ``<`` matches Postgres
+# ``person_a_id < person_b_id`` and ``candidate_id = a:b`` stays unambiguous.
+PERSON_ID_CONTRACT = "^[0-9a-z]+$"
+PERSON_ID_ELIGIBLE = f"p.person_id ~ '{PERSON_ID_CONTRACT}'"
 PERSONS_WITH_ENRICHMENT = (
-    "FROM public.persons_unified p LEFT JOIN public.person_enrichment e ON e.person_id = p.person_id"
+    "FROM public.persons_unified p LEFT JOIN public.person_enrichment e ON e.person_id = p.person_id "
+    f"WHERE {PERSON_ID_ELIGIBLE}"
 )
 # Same rule as normalize.normalize_name: non-alphanumeric characters -> space, collapse whitespace, lower-case.
 _NORMALIZE = (
@@ -101,10 +106,11 @@ def _name_keys_cte(config: CandidateConfig, column_sql: Optional[str] = None) ->
 # ------------------------------------------------------------------ safety / bookkeeping
 
 def preflight_person_ids() -> QuerySpec:
-    """Person ids must be lower-case alphanumeric so Python's ordering equals the database's (canonical pair order)."""
+    """List ids outside the charset contract. Audited composites may be excluded; others fail closed."""
     return QuerySpec(
         "preflight_person_ids",
-        "/* candidates:preflight_person_ids */ SELECT count(*) FROM public.persons_unified WHERE person_id !~ '^[0-9a-z]+$'",
+        "/* candidates:preflight_person_ids */ SELECT person_id, source_system, source_record_id "
+        f"FROM public.persons_unified WHERE person_id !~ '{PERSON_ID_CONTRACT}' ORDER BY person_id",
         {},
     )
 
@@ -154,7 +160,8 @@ def _phone_classification(config: CandidateConfig) -> tuple[str, dict[str, Any]]
     blocklist_test = "WHEN right(digits, %(digits)s) = ANY(%(blocklist)s) THEN 'blocklisted' " if config.phone_blocklist else ""
     cte = (
         "WITH d AS (SELECT p.person_id, p.source_system, p.source_record_id, p.phone_number, "
-        "regexp_replace(p.phone_number, '[^0-9]', '', 'g') AS digits FROM public.persons_unified p), "
+        "regexp_replace(p.phone_number, '[^0-9]', '', 'g') AS digits FROM public.persons_unified p "
+        f"WHERE {PERSON_ID_ELIGIBLE}), "
         "c AS (SELECT person_id, source_system, source_record_id, right(digits, %(digits)s) AS key, "
         "CASE WHEN phone_number IS NULL OR btrim(phone_number) = '' THEN 'no_phone' "
         "WHEN digits = '' THEN 'no_digits' "

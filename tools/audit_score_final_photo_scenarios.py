@@ -358,8 +358,8 @@ def main() -> None:
     write_conn = _local_connect(writable=True)
     ensure_result_table(write_conn)
 
-    # Scenario 1: both have usable photos -> controlled comparison above 0.85 mapped.
-    mapped_pass = 0.92
+    # Scenario 1: both have usable photos -> controlled comparison above 0.90 mapped.
+    mapped_pass = 0.95
     cosine = cosine_for(mapped_pass)
     assert round(face_field_score(cosine, FINAL), 4) == mapped_pass
     assert mapped_pass > FINAL.face_pass_threshold
@@ -372,7 +372,7 @@ def main() -> None:
         _face(PairStatus.COMPARED, cosine),
         "controlled_test_cosine_not_real_engine",
         (
-            "Controlled input: raw cosine chosen so mapped score is 0.92 (> 0.85). "
+            "Controlled input: raw cosine chosen so mapped score is 0.95 (> 0.90). "
             "Not a real buffalo_l comparison. Local DB has no images; production media "
             f"probe found media_rows={media['media_rows']} for the 80 extract ids."
         ),
@@ -395,18 +395,18 @@ def main() -> None:
     )
     print_scenario("SCENARIO 2: PHOTO UNAVAILABLE (face weight excluded)", unavailable)
 
-    # Boundary check stored as notes only via a third controlled row: mapped exactly 0.85 fails and keeps weight.
+    # Boundary check: mapped exactly 0.90 fails and keeps weight.
     boundary = score_and_store(
         write_conn,
-        "photo_available_boundary_0_85",
+        "photo_available_boundary_0_90",
         left,
         right,
         rules,
-        _face(PairStatus.COMPARED, cosine_for(0.85)),
+        _face(PairStatus.COMPARED, cosine_for(0.90)),
         "controlled_test_cosine_boundary",
-        "Mapped face score exactly 0.85 fails the strict >0.85 rule; face stays applicable with score 0.",
+        "Mapped face score exactly 0.90 fails the strict >0.90 rule; face stays applicable with score 0.",
     )
-    print_scenario("BOUNDARY: mapped face == 0.85 (fails, keeps 25% weight)", boundary)
+    print_scenario("BOUNDARY: mapped face == 0.90 (fails, keeps 25% weight)", boundary)
 
     cur = write_conn.cursor()
     select_sql = (

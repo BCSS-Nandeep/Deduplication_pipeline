@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 from .errors import FrOperationalError, FrPairRejected, SideRejection
 from .engine_fingerprint import file_digest
-from .local_config import ENGINE_NAME, LIBRARIES, MODEL_FILES, VALIDATED_LIBRARIES, VALIDATED_PROVIDERS, LocalFaceConfig, fingerprint
+from .local_config import ENGINE_NAME, LIBRARIES, VALIDATED_LIBRARIES, VALIDATED_PROVIDERS, LocalFaceConfig, fingerprint
 from .pair_evidence import ComparisonOutcome
 
 log = logging.getLogger(__name__)
@@ -71,7 +71,8 @@ def check_environment(config: LocalFaceConfig) -> dict[str, Any]:
         problems.append(f"missing Python packages: {', '.join(missing)} (install requirements-face-local.txt into the dedicated .face-venv)")
     root = Path(config.model_root).expanduser() if config.model_root else Path("~/.insightface").expanduser()
     model_dir = root / "models" / config.model_name
-    absent = [f for f in MODEL_FILES if not (model_dir / f).is_file()]
+    required = config.required_model_files()
+    absent = [f for f in required if not (model_dir / f).is_file()]
     if absent:
         problems.append(f"model files missing in {model_dir}: {', '.join(absent)}")
     available: list[str] = []
@@ -118,7 +119,7 @@ class LocalFaceEngine:
         self.app = FaceAnalysis(name=config.model_name, root=root, providers=self.providers, allowed_modules=modules)
         self.app.prepare(ctx_id=config.device_id if use_cuda else -1, det_size=config.det_size)
         self.provider_used = self.providers[0]
-        self.model_hashes = {f: file_digest(self.model_dir / f) for f in MODEL_FILES}
+        self.model_hashes = {f: file_digest(self.model_dir / f) for f in config.required_model_files()}
         self.libraries = dict(environment["libraries"])
         self.environment = environment
         self.fingerprint = fingerprint(config, self.model_hashes, self.libraries, self.provider_used)

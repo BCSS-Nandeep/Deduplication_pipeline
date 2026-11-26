@@ -82,7 +82,7 @@ class _Cursor:
         elif "current_database()" in sql:
             self._rows = [(self.db.database, "PostgreSQL 16.14 fake")]
         elif "candidates:preflight_person_ids" in sql:
-            self._rows = [(0,)]
+            self._rows = []  # no ids outside the charset contract
         elif "candidates:dataset_stamp" in sql:
             self._rows = [self.db.stamp]
         elif "scoring:attributes" in sql:

@@ -8,3 +8,5 @@ output/
 .env
 tests/fixtures/candidate_parity_extract.json
 fixtures/local_parity/
+dopams_cctns_v2.sql
+output.zip

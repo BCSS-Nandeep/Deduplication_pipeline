@@ -114,12 +114,17 @@ def test_the_fingerprint_changes_with_every_setting_model_file_library_and_provi
     assert ref == fingerprint(LocalFaceConfig(model_root="D:/elsewhere"), models, libs, "CPUExecutionProvider")  # where the files are is irrelevant
     variants = {"det_size": (320, 320), "min_detection_confidence": 0.6, "min_face_size_px": 50, "min_face_sharpness": 20.0, "sharpness_crop_px": 96,
                 "multi_face_area_ratio": 0.6, "max_image_mb": 5.0, "max_pixels": 1_000_000, "same_person_threshold": 0.5, "embedding_crop_px": 128,
-                "flip_average": False, "load_pose_model": True, "model_name": "buffalo_s", "device_id": 1}
+                "flip_average": False, "load_pose_model": True, "device_id": 1}
     seen = {ref}
     for key, value in variants.items():
         f = fingerprint(LocalFaceConfig(**{key: value}), models, libs, "CPUExecutionProvider")
         assert f not in seen, key
         seen.add(f)
+    # Pack change (antelopev2) must also change the fingerprint; opt-in flag is required.
+    alt = LocalFaceConfig(model_name="antelopev2", accept_unvalidated_model=True)
+    assert fingerprint(alt, models, libs, "CPUExecutionProvider") not in seen
+    with pytest.raises(ValueError, match="not FR-DOPAMS-parity validated"):
+        LocalFaceConfig(model_name="antelopev2")
     assert fingerprint(base, {**models, "rec": "3"}, libs, "CPUExecutionProvider") not in seen  # a different model file
     assert fingerprint(base, models, {**libs, "onnxruntime": "1.24.0"}, "CPUExecutionProvider") not in seen  # a different library version
     assert fingerprint(base, models, libs, "CUDAExecutionProvider") not in seen  # a different provider (different numerics)

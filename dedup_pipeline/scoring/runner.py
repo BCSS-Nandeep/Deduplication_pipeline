@@ -201,8 +201,10 @@ def run_scoring(conn: ReadOnlyConnection, config: ScoringConfig, options: Scorin
         # ---------------------------------------------------------------- inputs (fail closed)
         cand = validate_candidates(options.candidates_dir)
         images = validate_images(options.image_dir, cand.dataset_stamp.get("persons"))
-        info, stamp = preflight(conn)
+        info, stamp, id_audit = preflight(conn)
         limitations = list(images.limitations)
+        if id_audit.get("audited_excluded_count"):
+            limitations.append(f"person_id_charset_audited_excluded:{id_audit['audited_excluded_count']}")
         if stamp != cand.dataset_stamp:
             if not config.allow_stale_candidates:
                 raise InputError("the database changed since candidate generation (dataset stamp differs); regenerate candidates "

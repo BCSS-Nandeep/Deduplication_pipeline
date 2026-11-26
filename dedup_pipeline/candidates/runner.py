@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import tracemalloc
 from collections import Counter
@@ -28,8 +29,13 @@ from .config import ALL_STRATEGIES, CandidateConfig
 from .images import ImageRefs, image_block, load_image_refs
 from .memory import peak_rss_bytes
 from .store import (
-    CANDIDATES_FILE, DEFERRED_FILE, SUMMARY_FILE, RunStore, now_iso, write_json_atomic, write_jsonl_atomic,
+    CANDIDATES_FILE, DEFERRED_FILE, PERSON_ID_EXCLUSIONS_FILE, SUMMARY_FILE, RunStore, now_iso, write_json_atomic,
+    write_jsonl_atomic,
 )
+
+# Known production anomaly: V1 composite ``{18 digits}:split:{24 hex}``. These are excluded from
+# blocking (never rewritten). Any other charset violation still fails closed.
+AUDITED_SPLIT_PERSON_ID = re.compile(r"^[0-9]{18}:split:[0-9a-f]{24}$")
 
 log = logging.getLogger(__name__)
 GENERATOR_VERSION = "candidates-v2"  # bumped when checkpoint contents change, so older checkpoints are never reused
@@ -73,22 +79,65 @@ def _jsonable(value: Any) -> Any:
     return value.isoformat() if hasattr(value, "isoformat") else value
 
 
-def preflight(conn: ReadOnlyConnection) -> tuple[dict[str, str], dict[str, Any]]:
-    """Fail closed: read-only session on the approved database, and ids whose order is unambiguous."""
+def _person_id_charset_audit(rows: list[tuple]) -> dict[str, Any]:
+    """Classify ids outside ``^[0-9a-z]+$``. Only the audited ``:split:`` composite may be excluded."""
+    audited: list[dict[str, Any]] = []
+    unexpected: list[dict[str, Any]] = []
+    for person_id, source_system, source_record_id in rows:
+        entry = {
+            "person_id": person_id,
+            "source_system": source_system,
+            "source_record_id": source_record_id,
+            "matches_audited_split_pattern": bool(AUDITED_SPLIT_PERSON_ID.match(person_id or "")),
+        }
+        if entry["matches_audited_split_pattern"]:
+            entry["action"] = "excluded_from_candidate_generation"
+            entry["reason"] = "audited_v1_split_composite"
+            audited.append(entry)
+        else:
+            entry["action"] = "fail_closed"
+            entry["reason"] = "unexpected_person_id_charset"
+            unexpected.append(entry)
+    return {
+        "person_id_contract": sql.PERSON_ID_CONTRACT,
+        "audited_split_pattern": AUDITED_SPLIT_PERSON_ID.pattern,
+        "outside_contract_count": len(rows),
+        "audited_excluded_count": len(audited),
+        "unexpected_count": len(unexpected),
+        "audited_excluded": audited,
+        "unexpected": unexpected,
+        "notes": [
+            "Eligible person_id values must match the contract so Python pair order matches Postgres "
+            "and candidate_id (a:b) stays unambiguous.",
+            "Production IDs are never rewritten. Audited :split: composites are omitted from blocking SQL.",
+            "Any unexpected charset still fails closed.",
+        ],
+    }
+
+
+def preflight(conn: ReadOnlyConnection) -> tuple[dict[str, str], dict[str, Any], dict[str, Any]]:
+    """Fail closed: read-only session; ids outside the charset contract must be audited or refused."""
     try:
         info = assert_read_only(conn)
     except ReadOnlyViolation:
         raise
-    bad_ids = _one(conn, sql.preflight_person_ids())[0]
-    if bad_ids:
+    bad_rows = _all(conn, sql.preflight_person_ids())
+    audit = _person_id_charset_audit(bad_rows)
+    if audit["unexpected_count"]:
         raise PreflightError(
-            f"{bad_ids} person_id values are not lower-case alphanumeric; Python's pair ordering could then differ "
-            "from the database's (identity_links requires person_a_id < person_b_id). Refusing to continue."
+            f"{audit['unexpected_count']} person_id values are outside {sql.PERSON_ID_CONTRACT} and are not the "
+            "audited V1 :split: composite; Python's pair ordering could then differ from the database's "
+            "(identity_links requires person_a_id < person_b_id). Refusing to continue."
+        )
+    if audit["audited_excluded_count"]:
+        log.warning(
+            "Excluding %s audited :split: person_id values from candidate generation (charset contract intact).",
+            audit["audited_excluded_count"],
         )
     row = _one(conn, sql.dataset_stamp())
     stamp = {"persons": row[0], "persons_max_computed_at": _jsonable(row[1]),
              "person_enrichment": row[2], "person_enrichment_max_computed_at": _jsonable(row[3])}
-    return info, stamp
+    return info, stamp, audit
 
 
 def _exclusions(conn: ReadOnlyConnection, strategy: str, config: CandidateConfig) -> dict[str, Any]:
@@ -303,7 +352,7 @@ def run_candidate_generation(conn: ReadOnlyConnection, config: CandidateConfig, 
     tracemalloc.start()
     run_id = store.new_run_id()
     try:
-        info, stamp = preflight(conn)  # raises before anything is written if the session is not provably read-only
+        info, stamp, id_audit = preflight(conn)  # raises before anything is written if not provably safe
         log.info("Database %s confirmed read-only.", info["database"])
 
         state, checkpoint = store.read_state(), store.load_checkpoint()
@@ -331,7 +380,10 @@ def run_candidate_generation(conn: ReadOnlyConnection, config: CandidateConfig, 
         refs = load_image_refs(options.image_dir)
         merged = merge_outputs(store, config, checkpoint, refs)
         _, tm_peak = tracemalloc.get_traced_memory()
-        summary = _summary(run_id, started_at, t0, info, stamp, config, checkpoint, merged, refs, resumed, tm_peak, options)
+        summary = _summary(
+            run_id, started_at, t0, info, stamp, config, checkpoint, merged, refs, resumed, tm_peak, options, id_audit,
+        )
+        write_json_atomic(store.dir / PERSON_ID_EXCLUSIONS_FILE, id_audit)
         write_json_atomic(store.dir / SUMMARY_FILE, summary)  # the completion marker, written last
         store.write_state("completed", run_id, started_at=started_at, finished_at=now_iso(), resumed=resumed)
         return summary
@@ -345,7 +397,9 @@ def run_candidate_generation(conn: ReadOnlyConnection, config: CandidateConfig, 
         tracemalloc.stop()
 
 
-def _summary(run_id, started_at, t0, info, stamp, config, checkpoint, merged, refs, resumed, tm_peak, options) -> dict[str, Any]:
+def _summary(
+    run_id, started_at, t0, info, stamp, config, checkpoint, merged, refs, resumed, tm_peak, options, id_audit,
+) -> dict[str, Any]:
     strategies = {}
     for name in config.enabled_strategies():
         e = checkpoint["strategies"][name]
@@ -372,6 +426,13 @@ def _summary(run_id, started_at, t0, info, stamp, config, checkpoint, merged, re
         "peak_process_memory_mb": round(peak_rss_bytes() / 1048576, 1) if peak_rss_bytes() else None,
         "database": info,
         "dataset_stamp": stamp,
+        "person_id_charset": {
+            "contract": id_audit["person_id_contract"],
+            "outside_contract_count": id_audit["outside_contract_count"],
+            "audited_excluded_count": id_audit["audited_excluded_count"],
+            "unexpected_count": id_audit["unexpected_count"],
+            "exclusions_file": PERSON_ID_EXCLUSIONS_FILE,
+        },
         "source_policy": config.source_policy,
         "config": config.to_dict(),
         "strategies": strategies,
@@ -388,9 +449,16 @@ def _summary(run_id, started_at, t0, info, stamp, config, checkpoint, merged, re
             {"available": True, "source": refs.source_dir, "partial_run": refs.partial, "persons": len(refs.people)}
             if refs else {"available": False}
         ),
-        "outputs": {"candidates": CANDIDATES_FILE, "deferred_blocks": DEFERRED_FILE, "directory": options.output_dir.name},
+        "outputs": {
+            "candidates": CANDIDATES_FILE,
+            "deferred_blocks": DEFERRED_FILE,
+            "person_id_charset_exclusions": PERSON_ID_EXCLUSIONS_FILE,
+            "directory": options.output_dir.name,
+        },
         "notes": [
             "Candidates are blocking output only: no scoring, no face comparison, no identity merging.",
             "Comparison keys (names, numbers) are not exported unless export_comparison_keys is set.",
+            "Person ids outside the alphanumeric contract are excluded from blocking when they match the "
+            "audited V1 :split: pattern; production ids are never rewritten.",
         ],
     }

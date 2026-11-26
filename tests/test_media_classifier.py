@@ -20,8 +20,9 @@ from dedup_pipeline.image_resolution.runner import MEDIA_CLASS_REVIEW_FILE, RunO
 from dedup_pipeline.scoring.config import FINAL_WEIGHTS, RULE_VERSION, ScoringConfig
 
 from .conftest import (
-    BASE, FakeDb, FakeFetcher, make_ambiguous_header_image, make_blank_image, make_document_image,
-    make_group_image, make_portrait_image, media_row, url_for,
+    BASE, FakeDb, FakeFetcher, make_aadhaar_card_with_large_photo, make_ambiguous_header_image,
+    make_blank_image, make_cropped_id_photograph, make_document_image, make_group_image,
+    make_portrait_image, media_row, url_for,
 )
 
 
@@ -45,6 +46,27 @@ def test_aadhaar_like_mock_is_identity_document_without_real_aadhaar_data():
     assert b"aadhaar" not in data.lower() and b"uidai" not in data.lower()
 
 
+def test_aadhaar_card_with_prominent_photo_is_not_portrait():
+    """Large side photograph on a card must not override document layout into a portrait."""
+    data = make_aadhaar_card_with_large_photo()
+    result = classify_media_image(data)
+    assert result.label is MediaClass.IDENTITY_DOCUMENT
+    assert result.label is not MediaClass.CANDIDATE_PORTRAIT
+    assert result.confidence >= DOCUMENT_CONFIDENCE_MIN
+    assert b"aadhaar" not in data.lower() and b"uidai" not in data.lower()
+
+
+def test_cropped_id_photograph_is_unknown_not_portrait():
+    """Cropped document photo with residual header/text edges must become UNKNOWN."""
+    data = make_cropped_id_photograph()
+    result = classify_media_image(data)
+    assert result.label is MediaClass.UNKNOWN
+    assert result.label is not MediaClass.CANDIDATE_PORTRAIT
+    assert "band" in result.reason.lower() or "edge" in result.reason.lower() or "conflict" in result.reason.lower()
+    # Standalone accused portrait control still passes.
+    assert classify_media_image(make_portrait_image()).label is MediaClass.CANDIDATE_PORTRAIT
+
+
 def test_group_blank_and_ambiguous_images_are_unknown():
     assert classify_media_image(make_group_image()).label is MediaClass.UNKNOWN
     assert classify_media_image(make_blank_image()).label is MediaClass.UNKNOWN
@@ -62,6 +84,32 @@ def test_ambiguous_header_band_is_not_accepted_as_portrait():
     # Control cases still hold after the guard.
     assert classify_media_image(make_portrait_image()).label is MediaClass.CANDIDATE_PORTRAIT
     assert classify_media_image(make_document_image()).label is MediaClass.IDENTITY_DOCUMENT
+
+
+def test_attachment_category_does_not_decide_media_class(config):
+    """person/IDENTITY_DETAILS vs person/MEDIA never sets the class; only image content does."""
+    portrait = make_portrait_image()
+    document = make_document_image()
+    id_portrait = resolve_media(
+        media_row("IP", "A", "person/id/port", category="person/IDENTITY_DETAILS"), config,
+        FakeFetcher({url_for("person/id/port", ".jpg"): portrait}),
+    )
+    media_document = resolve_media(
+        media_row("MD", "A", "person/media/doc", category="person/MEDIA"), config,
+        FakeFetcher({url_for("person/media/doc", ".jpg"): document}),
+    )
+    media_portrait = resolve_media(
+        media_row("MP", "A", "person/media/port", category="person/MEDIA"), config,
+        FakeFetcher({url_for("person/media/port", ".jpg"): portrait}),
+    )
+    id_document = resolve_media(
+        media_row("ID", "A", "person/id/doc", category="person/IDENTITY_DETAILS"), config,
+        FakeFetcher({url_for("person/id/doc", ".jpg"): document}),
+    )
+    assert id_portrait.usable and id_portrait.media_class == "CANDIDATE_PORTRAIT"
+    assert media_portrait.usable and media_portrait.media_class == "CANDIDATE_PORTRAIT"
+    assert not media_document.usable and media_document.media_class == "IDENTITY_DOCUMENT"
+    assert not id_document.usable and id_document.media_class == "IDENTITY_DOCUMENT"
 
 
 def test_resolve_excludes_documents_and_unknown_from_face_matching(config):
@@ -156,6 +204,6 @@ def test_runner_writes_local_classification_review(tmp_path):
 def test_score_final_threshold_and_historical_default_unchanged():
     assert RULE_VERSION == "score-v2"
     final = ScoringConfig(rule_version="score-final")
-    assert final.face_pass_threshold == 0.85
+    assert final.face_pass_threshold == 0.90
     assert FINAL_WEIGHTS["face"] == 0.25
     assert FINAL_WEIGHTS["name"] == 0.25

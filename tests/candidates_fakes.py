@@ -37,10 +37,14 @@ class SimulatedCrash(RuntimeError):
 
 class FakePersonDb:
     def __init__(self, persons: list[dict[str, Any]], config: CandidateConfig, read_only: str = "on",
-                 database: str = "dopams_cctns_v2", bad_ids: int = 0, crash_in: Optional[tuple[str, int]] = None,
+                 database: str = "dopams_cctns_v2", bad_ids: int = 0,
+                 bad_id_rows: Optional[list[tuple]] = None,
+                 crash_in: Optional[tuple[str, int]] = None,
                  stamp: Optional[tuple] = None):
         self.persons, self.config = persons, config
         self.read_only, self.database, self.bad_ids = read_only, database, bad_ids
+        # Rows of (person_id, source_system, source_record_id) outside the charset contract.
+        self.bad_id_rows = bad_id_rows
         self.crash_in = crash_in  # (tag, n): raise after n rows have been delivered by that stream
         self.stamp = stamp or (len(persons), "2026-10-01T00:00:00", len(persons), "2026-10-01T00:00:00")
         self.statements: list[str] = []
@@ -136,7 +140,10 @@ class FakePersonDb:
     def answer(self, tag: str) -> list[tuple]:
         cfg = self.config
         if tag == "preflight_person_ids":
-            return [(self.bad_ids,)]
+            if self.bad_id_rows is not None:
+                return list(self.bad_id_rows)
+            # Legacy bad_ids count synthesises unexpected (non-audited) charset violations.
+            return [(f"BAD{i}", "V1", f"BAD{i}") for i in range(self.bad_ids)]
         if tag == "dataset_stamp":
             return [self.stamp]
         if tag.endswith(":exclusions") and tag.startswith(("relative_exact", "relative_token_sorted")):

@@ -18,6 +18,8 @@ from .errors import (
     SideRejection,
 )
 from .face_checker import FrDopamsFaceChecker
+from .cross_record import CrossRecordAttempt, CrossRecordFaceEvidence, CrossRecordOutcome, CrossRecordPolicy, compare_pair_cross_record
+from .dual_comparer import DualComparisonResult, DualFacePairComparer
 from .local_comparer import LocalFacePairComparer  # imports no machine-learning package until the engine is first used
 from .local_config import LocalFaceConfig
 from .pair_evidence import (
@@ -31,9 +33,11 @@ from .pair_evidence import (
 )
 
 __all__ = [
-    "CompareResult", "ComparisonOutcome", "FallbackPolicy", "FrAuthError", "FrConfig", "FrConfigError",
+    "CompareResult", "ComparisonOutcome", "CrossRecordAttempt", "CrossRecordFaceEvidence", "CrossRecordOutcome", "CrossRecordPolicy",
+    "DualComparisonResult", "DualFacePairComparer", "FallbackPolicy",
+    "FrAuthError", "FrConfig", "FrConfigError",
     "FrContractError", "FrDopamsClient", "FrDopamsFaceChecker", "FrDopamsPairComparer", "FrError", "FrImageRejected",
     "FrInvalidResponse", "FrOperationalError", "FrPairRejected", "FrServerError", "FrServiceNotReady",
     "FrUnavailable", "FrWritePolicyError", "LocalFaceConfig", "LocalFacePairComparer", "PairComparer", "PairFaceEvidence", "PairStatus", "SearchHit",
-    "SearchResult", "SideRejection", "compare_pair",
+    "SearchResult", "SideRejection", "compare_pair", "compare_pair_cross_record",
 ]

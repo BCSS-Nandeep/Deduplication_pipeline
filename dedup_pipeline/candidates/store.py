@@ -20,7 +20,9 @@ DEFERRED_FILE = "deferred_blocks.jsonl"
 SUMMARY_FILE = "run_summary.json"
 STATE_FILE = "run_state.json"
 CHECKPOINT_FILE = "checkpoint.json"
+PERSON_ID_EXCLUSIONS_FILE = "person_id_charset_exclusions.json"
 WORK_DIR = "work"
+# Completion markers only (exclusions audit is written with the summary, not a resume gate).
 FINAL_FILES = (CANDIDATES_FILE, DEFERRED_FILE, SUMMARY_FILE)
 
 
@@ -83,7 +85,7 @@ class RunStore:
 
     def clear_finals(self) -> None:
         """Remove the previous run's results, completion marker first, so nothing stale can look current."""
-        for name in (SUMMARY_FILE, CANDIDATES_FILE, DEFERRED_FILE):
+        for name in (SUMMARY_FILE, CANDIDATES_FILE, DEFERRED_FILE, PERSON_ID_EXCLUSIONS_FILE):
             (self.dir / name).unlink(missing_ok=True)
             (self.dir / (name + ".tmp")).unlink(missing_ok=True)
 

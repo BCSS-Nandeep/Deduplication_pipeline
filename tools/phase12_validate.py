@@ -71,7 +71,7 @@ def db_snapshot() -> dict[str, Any]:
             cur.execute(sql)
             return cur.fetchall()
 
-        info, stamp = preflight(conn)  # read-only session on the approved database, the candidates' dataset stamp
+        info, stamp, _ = preflight(conn)  # read-only session on the approved database, the candidates' dataset stamp
         snap = {
             "taken_at": utc(), "preflight": info,
             "transaction_read_only": q("SHOW transaction_read_only")[0][0],

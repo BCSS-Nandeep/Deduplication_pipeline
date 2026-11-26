@@ -21,7 +21,15 @@ from .engine_fingerprint import engine_digest
 ENGINE_NAME = "local-v1"  # bump when the comparison logic below (not just a setting) changes
 PROVIDER_CHOICES = ("auto", "cpu", "cuda")
 # Model files whose bytes decide the embeddings. The pose/landmark model of the service is not part of a comparison.
+# Default pack (FR-DOPAMS parity / Phase 10 validation). Prefer ``model_files_for()`` for pack-aware checks.
 MODEL_FILES = ("det_10g.onnx", "w600k_r50.onnx")
+# InsightFace packs supported by the local engine. ``buffalo_l`` remains the validated production default.
+# ``antelopev2`` uses a stronger recognition backbone (glintr100); it is opt-in and not FR-DOPAMS-parity validated.
+MODEL_PACKS: dict[str, tuple[str, ...]] = {
+    "buffalo_l": ("det_10g.onnx", "w600k_r50.onnx"),
+    "antelopev2": ("scrfd_10g_bnkps.onnx", "glintr100.onnx"),
+}
+DEFAULT_MODEL_NAME = "buffalo_l"
 # Libraries whose version can change floating-point results.
 LIBRARIES = ("insightface", "onnxruntime", "numpy", "opencv-python", "scikit-image", "scipy", "Pillow")
 # What the Phase 10 replay (525 stored real-service cases, CPU) validated. A different version is not an error - it changes the fingerprint, so
@@ -29,14 +37,27 @@ LIBRARIES = ("insightface", "onnxruntime", "numpy", "opencv-python", "scikit-ima
 VALIDATED_PROVIDERS = ("CPUExecutionProvider",)
 VALIDATED_LIBRARIES = {"insightface": "2.0", "onnxruntime": "1.23.2", "numpy": "2.2.6", "opencv-python": "4.13.0.92", "scikit-image": "0.26.0", "scipy": "1.18.1",
                        "Pillow": "12.2.0"}
+# Only buffalo_l + CPU has completed the stored-case replay. Other packs need accept_unvalidated_model.
+VALIDATED_MODEL_NAMES = ("buffalo_l",)
+
+
+def model_files_for(model_name: str) -> tuple[str, ...]:
+    """ONNX files that must exist for the named InsightFace pack."""
+    files = MODEL_PACKS.get(model_name)
+    if files is None:
+        raise ValueError(
+            f"unsupported face model pack {model_name!r}; choose one of {sorted(MODEL_PACKS)}"
+        )
+    return files
 
 
 @dataclass(frozen=True)
 class LocalFaceConfig:
-    model_name: str = "buffalo_l"
+    model_name: str = DEFAULT_MODEL_NAME
     model_root: Optional[str] = None  # None -> ~/.insightface (where InsightFace keeps downloaded models)
     provider: str = "cpu"  # "cpu" (the validated default); "auto": CUDA when available, otherwise CPU; "cuda" (fails if unavailable)
     accept_unvalidated_provider: bool = False  # a provider other than the validated CPU one is refused unless this is set after its own replay
+    accept_unvalidated_model: bool = False  # packs other than buffalo_l change embeddings; refuse unless explicitly opted in
     device_id: int = 0
     det_size: tuple[int, int] = (640, 640)
     min_detection_confidence: float = 0.50
@@ -52,6 +73,8 @@ class LocalFaceConfig:
     load_pose_model: bool = False  # the service loads landmark_3d_68 for enrolment poses; a comparison never uses it
 
     def __post_init__(self) -> None:
+        if self.model_name not in MODEL_PACKS:
+            raise ValueError(f"model_name must be one of {sorted(MODEL_PACKS)}")
         if self.provider not in PROVIDER_CHOICES:
             raise ValueError(f"provider must be one of {PROVIDER_CHOICES}")
         if len(self.det_size) != 2 or min(self.det_size) < 32:
@@ -62,6 +85,14 @@ class LocalFaceConfig:
             raise ValueError("face quality limits out of range")
         if self.max_image_mb <= 0 or self.max_pixels <= 0:
             raise ValueError("image limits must be positive")
+        if self.model_name not in VALIDATED_MODEL_NAMES and not self.accept_unvalidated_model:
+            raise ValueError(
+                f"model {self.model_name!r} is not FR-DOPAMS-parity validated; "
+                "pass accept_unvalidated_model=True to opt in (embeddings/fingerprint will differ from buffalo_l)"
+            )
+
+    def required_model_files(self) -> tuple[str, ...]:
+        return model_files_for(self.model_name)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -138,6 +169,7 @@ def fingerprint(config: LocalFaceConfig, model_hashes: Mapping[str, str], librar
     settings = config.to_dict()
     settings.pop("model_root")  # where the files are is irrelevant; what they contain is hashed below
     settings.pop("accept_unvalidated_provider")  # a policy switch, not something that changes a result
+    settings.pop("accept_unvalidated_model")  # policy switch; model_name + file digests already fingerprint the pack
     settings["provider"] = provider_used
     payload = {"engine": ENGINE_NAME, "settings": settings, "models": dict(sorted(model_hashes.items())), "libraries": dict(sorted(libraries.items()))}
     return engine_digest(payload)

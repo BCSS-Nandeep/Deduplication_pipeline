@@ -525,8 +525,42 @@ def test_an_unapproved_database_fails_closed(tmp_path):
 
 def test_ids_whose_sort_order_could_differ_from_the_database_fail_closed(tmp_path):
     cfg = CandidateConfig()
-    with pytest.raises(PreflightError, match="lower-case alphanumeric"):
+    with pytest.raises(PreflightError, match="outside"):
         run_candidate_generation(FakePersonDb([], cfg, bad_ids=3), cfg, RunOptions(output_dir=tmp_path / "o"))
+
+
+def test_audited_split_person_ids_are_excluded_without_rewriting(tmp_path):
+    """Known V1 ``:split:`` composites are omitted from blocking; the charset contract stays intact."""
+    cfg = CandidateConfig()
+    people = [person("a1", name="Same Name"), person("a2", name="Same Name")]
+    split_id = "202202414073334001:split:a95798c6fab9a966d6df12d4"
+    db = FakePersonDb(
+        people, cfg,
+        bad_id_rows=[(split_id, "V1", split_id)],
+    )
+    summary = run_candidate_generation(db, cfg, RunOptions(output_dir=tmp_path / "o", fresh=True))
+    assert summary["person_id_charset"]["audited_excluded_count"] == 1
+    assert summary["person_id_charset"]["unexpected_count"] == 0
+    assert summary["union"]["candidate_pairs"] >= 1
+    audit_path = tmp_path / "o" / "person_id_charset_exclusions.json"
+    assert audit_path.is_file()
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["audited_excluded"][0]["person_id"] == split_id
+    assert audit["audited_excluded"][0]["action"] == "excluded_from_candidate_generation"
+
+
+def test_mix_of_audited_and_unexpected_ids_still_fails_closed(tmp_path):
+    cfg = CandidateConfig()
+    split_id = "202202414073334001:split:a95798c6fab9a966d6df12d4"
+    with pytest.raises(PreflightError, match="not the audited"):
+        run_candidate_generation(
+            FakePersonDb(
+                [], cfg,
+                bad_id_rows=[(split_id, "V1", split_id), ("HAS:COLON", "V1", "HAS:COLON")],
+            ),
+            cfg,
+            RunOptions(output_dir=tmp_path / "o"),
+        )
 
 
 def test_every_statement_issued_is_a_read_only_select(tmp_path):

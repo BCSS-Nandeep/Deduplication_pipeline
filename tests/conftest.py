@@ -114,6 +114,60 @@ def make_ambiguous_header_image(fmt: str = "JPEG", size=(200, 200)) -> bytes:
     return buffer.getvalue()
 
 
+def make_aadhaar_card_with_large_photo(fmt: str = "JPEG", size=(420, 260)) -> bytes:
+    """Synthetic landscape ID card with a prominent side photograph.
+
+    Not real Aadhaar and not production data. The large photo must not override
+    document layout cues into CANDIDATE_PORTRAIT.
+    """
+    width, height = size
+    image = Image.new("RGB", size, (245, 245, 248))
+    pixels = image.load()
+    header = int(height * 0.18)
+    footer = int(height * 0.85)
+    for y in range(height):
+        for x in range(width):
+            if y < header:
+                pixels[x, y] = (25, 70, 160)
+            elif y >= footer:
+                pixels[x, y] = (20, 55, 130)
+            elif y % 7 == 0:
+                pixels[x, y] = (30, 30, 30) if (x // 3 + y) % 5 else (220, 220, 225)
+    # Prominent photo panel (~33% of card width) — still a card, not a full-frame portrait.
+    for y in range(int(height * 0.22), int(height * 0.78)):
+        for x in range(int(width * 0.05), int(width * 0.38)):
+            pixels[x, y] = (200, 155, 125)
+    buffer = io.BytesIO()
+    image.save(buffer, fmt)
+    return buffer.getvalue()
+
+
+def make_cropped_id_photograph(fmt: str = "JPEG", size=(200, 200)) -> bytes:
+    """Near-square cropped identity-document photograph with residual header/text.
+
+    Ambiguous card crop (aspect ≥ 0.95 + document bands) must become UNKNOWN via the
+    D1 band conflict guard, not CANDIDATE_PORTRAIT. Not real Aadhaar / production data.
+    """
+    width, height = size
+    image = Image.new("RGB", size, (240, 240, 245))
+    pixels = image.load()
+    for y in range(0, int(height * 0.14)):
+        for x in range(width):
+            pixels[x, y] = (30, 80, 150)
+    for y in range(int(height * 0.18), int(height * 0.78)):
+        for x in range(int(width * 0.18), int(width * 0.82)):
+            pixels[x, y] = (205, 155, 125)
+    for y in range(int(height * 0.82), height):
+        for x in range(width):
+            if y % 2 == 0:
+                pixels[x, y] = (25, 25, 25) if ((x + y) % 2 == 0) else (235, 235, 240)
+            else:
+                pixels[x, y] = (35, 85, 150) if x % 3 == 0 else (220, 220, 230)
+    buffer = io.BytesIO()
+    image.save(buffer, fmt)
+    return buffer.getvalue()
+
+
 PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n" + b"x" * 200
 
 
